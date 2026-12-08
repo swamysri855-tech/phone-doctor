@@ -13,16 +13,25 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-     
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
       - name: Build APK
+        env:
+          KS_B64: ${{ secrets.KS_B64 }}
         run: |
           D=$(dirname "$(find . -name settings.gradle -not -path './.git/*' | head -1)")
           cd "$D"
-          gradle --no-daemon assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/PhoneDoctor.apk"
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > app/release.jks
+            echo "SIGNED=release" >> "$GITHUB_ENV"
+          else
+            echo "SIGNED=debug (KS_B64 secret లేదు)" >> "$GITHUB_ENV"
+          fi
+          gradle --no-daemon -PvCode=${{ github.run_number }} assembleOfficeRelease
+          cp app/build/outputs/apk/office/release/app-office-release.apk "$GITHUB_WORKSPACE/PhoneDoctor.apk"
+          sha256sum "$GITHUB_WORKSPACE/PhoneDoctor.apk" | cut -d' ' -f1 > "$GITHUB_WORKSPACE/sha256.txt"
+          echo "APK_SHA=$(cat "$GITHUB_WORKSPACE/sha256.txt")" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
           name: PhoneDoctor-APK
@@ -30,4 +39,8 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.${{ github.run_number }}
+          body: |
+            ఫోన్ డాక్టర్ — ఆయుర్వాహిని తయారీ (ayurvahini.com)
+            సంతకం: ${{ env.SIGNED }}
+            APK SHA-256: ${{ env.APK_SHA }}
           files: PhoneDoctor.apk
