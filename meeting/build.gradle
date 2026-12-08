@@ -1,0 +1,52 @@
+plugins {
+    id 'com.android.application'
+}
+
+def vc = (project.findProperty('vCode') ?: '1').toString().toInteger()
+def ksFile = file('release.jks')
+def ksPass = System.getenv('KS_PASS') ?: 'pd-ayurvahini-2026'
+
+android {
+    namespace 'com.swamy.meetingmode'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.swamy.meetingmode"
+        minSdk 26
+        targetSdk 34
+        versionCode vc
+        versionName "1.0"
+    }
+
+    signingConfigs {
+        release {
+            if (ksFile.exists()) {
+                storeFile ksFile
+                storePassword ksPass
+                keyAlias 'pdkey'
+                keyPassword ksPass
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig ksFile.exists() ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}

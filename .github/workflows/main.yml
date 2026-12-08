@@ -24,12 +24,15 @@ jobs:
           cd "$D"
           if [ -n "$KS_B64" ]; then
             echo "$KS_B64" | base64 -d > app/release.jks
+            cp app/release.jks meeting/release.jks
             echo "SIGNED=release" >> "$GITHUB_ENV"
           else
             echo "SIGNED=debug (KS_B64 secret లేదు)" >> "$GITHUB_ENV"
           fi
-          gradle --no-daemon -PvCode=${{ github.run_number }} assembleOfficeRelease
+          gradle --no-daemon -PvCode=${{ github.run_number }} :app:assembleOfficeRelease :meeting:assembleRelease
           cp app/build/outputs/apk/office/release/app-office-release.apk "$GITHUB_WORKSPACE/PhoneDoctor.apk"
+          cp meeting/build/outputs/apk/release/meeting-release.apk "$GITHUB_WORKSPACE/MeetingMode.apk"
+          echo "MM_SHA=$(sha256sum "$GITHUB_WORKSPACE/MeetingMode.apk" | cut -d' ' -f1)" >> "$GITHUB_ENV"
           sha256sum "$GITHUB_WORKSPACE/PhoneDoctor.apk" | cut -d' ' -f1 > "$GITHUB_WORKSPACE/sha256.txt"
           echo "APK_SHA=$(cat "$GITHUB_WORKSPACE/sha256.txt")" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
@@ -44,3 +47,12 @@ jobs:
             సంతకం: ${{ env.SIGNED }}
             APK SHA-256: ${{ env.APK_SHA }}
           files: PhoneDoctor.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: meeting-v1.${{ github.run_number }}
+          name: మీటింగ్ మోడ్ (సొంతానికి మాత్రమే) ${{ github.run_number }}
+          body: |
+            మీటింగ్ మోడ్ — ఆయుర్వాహిని తయారీ. ఇది సొంత వాడకానికి, ఇతరులకు పంపవద్దు.
+            సంతకం: ${{ env.SIGNED }}
+            APK SHA-256: ${{ env.MM_SHA }}
+          files: MeetingMode.apk
