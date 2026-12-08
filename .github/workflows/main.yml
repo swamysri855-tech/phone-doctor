@@ -39,6 +39,10 @@ jobs:
         with:
           name: PhoneDoctor-APK
           path: PhoneDoctor.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MeetingMode-APK
+          path: MeetingMode.apk
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.${{ github.run_number }}
