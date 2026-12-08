@@ -9,7 +9,7 @@ public class Branding {
     static final String PHONE = "9000187858";
     static final String YOUTUBE = "https://www.youtube.com/@ayurvaahini";
     static final String FOOTER = "ఆయుర్వాహిని తయారీ • " + SITE_SHOW;
-    static final String VERSION = "1.1";
+    static final String VERSION = "1.2";
 
     static final String INTRO =
             "కవి, రచయిత, ప్రకృతి ప్రేమికులు, ఆయుర్వేద అరుదైన ఔషధ మొక్కల పరిశోధకులు.\n"

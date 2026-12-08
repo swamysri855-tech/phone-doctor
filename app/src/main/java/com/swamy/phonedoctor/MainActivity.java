@@ -78,6 +78,8 @@ public class MainActivity extends Activity {
     static final int REQ_VPN = 77;
     static final int REQ_PERM = 11;
     static final int REQ_NOTIF = 12;
+    static final int REQ_MOVE = 13;
+    ArrayList<Scanner.Item> moveSel;
 
     static final int S_HOME = 0, S_RES = 1, S_FILES = 2, S_APPS = 3, S_WA = 5, S_TRASH = 6, S_SET = 7, S_SCAN = 9, S_ABOUT = 10;
 
@@ -182,6 +184,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_MOVE) {
+            if (res == RESULT_OK && data != null && data.getData() != null) {
+                doMove(data.getData());
+            } else {
+                toast("ఫోల్డర్ ఎంచుకోలేదు, ఏమీ మారలేదు");
+            }
+            return;
+        }
         if (req == REQ_VPN) {
             if (res == RESULT_OK) startGuard();
             else toast("VPN అనుమతి ఇవ్వలేదు, రక్షణ ఆన్ కాలేదు");
@@ -1114,7 +1124,11 @@ public class MainActivity extends Activity {
                 confirmClean(true);
             }
         }), lp(0, WRAP, 1f, 4));
-        setScreen(S_RES, "స్కాన్ ఫలితాలు", sv(c), bottom);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(moveRow());
+        box.addView(bottom);
+        setScreen(S_RES, "స్కాన్ ఫలితాలు", sv(c), box);
         updateSummary();
     }
 
@@ -1237,7 +1251,190 @@ public class MainActivity extends Activity {
                 showResults();
             }
         }), lp(0, WRAP, 1f, 3));
-        setScreen(S_FILES, cat.title, lv, bottom);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(moveRow());
+        box.addView(bottom);
+        setScreen(S_FILES, cat.title, lv, box);
+    }
+
+    // ---------- పంపు (షేర్) / తరలించు ----------
+
+    LinearLayout moveRow() {
+        LinearLayout b = bottomBar();
+        b.setPadding(dp(8), dp(8), dp(8), 0);
+        b.addView(btn("📤 పంపు (Drive/షేర్)", C_DARK, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                shareSelected();
+            }
+        }), lp(0, WRAP, 1f, 4));
+        b.addView(btn("📁 తరలించు (పెన్‌డ్రైవ్)", C_DARK, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                moveSelected();
+            }
+        }), lp(0, WRAP, 1f, 4));
+        return b;
+    }
+
+    ArrayList<Scanner.Item> pickedFiles() {
+        ArrayList<Scanner.Item> out = new ArrayList<>();
+        ArrayList<Scanner.Item> sel = Scanner.uniqueSelected(cats);
+        int dirs = 0;
+        for (Scanner.Item i : sel) {
+            if (i.isDir || !i.f.isFile()) dirs++;
+            else out.add(i);
+        }
+        if (out.isEmpty()) {
+            toast("ముందు ఫైళ్లను టిక్ చేసి ఎంచుకోండి");
+        } else if (dirs > 0) {
+            toast(dirs + " ఫోల్డర్లు వదిలేశాను (ఫైళ్లు మాత్రమే పంపగలం/తరలించగలం)");
+        }
+        return out;
+    }
+
+    void shareSelected() {
+        ArrayList<Scanner.Item> f = pickedFiles();
+        if (f.isEmpty()) return;
+        if (f.size() > 50) {
+            toast("ఒకేసారి 50 ఫైళ్ల వరకే పంపగలం. కొన్ని తగ్గించండి");
+            return;
+        }
+        ArrayList<android.net.Uri> uris = new ArrayList<>();
+        for (Scanner.Item i : f) uris.add(ShareProvider.forFile(i.f));
+        Intent it = new Intent(Intent.ACTION_SEND_MULTIPLE);
+        it.setType("*/*");
+        it.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+        it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(Intent.createChooser(it, "ఎక్కడికి పంపాలి? (Drive, కంప్యూటర్...)"));
+            toast("పంపడం పూర్తయి, అక్కడ కనిపించిన తర్వాతే ఇక్కడ తొలగించండి");
+        } catch (Exception e) {
+            toast("పంపలేకపోయాను");
+        }
+    }
+
+    void moveSelected() {
+        final ArrayList<Scanner.Item> f = pickedFiles();
+        if (f.isEmpty()) return;
+        long tot = 0;
+        for (Scanner.Item i : f) tot += i.size;
+        moveSel = f;
+        new AlertDialog.Builder(this)
+                .setTitle("📁 తరలించు")
+                .setMessage(f.size() + " ఫైళ్లు • " + Util.size(tot) + "\n\n"
+                        + "తర్వాత ఒక ఫోల్డర్ ఎంచుకోండి (పెన్‌డ్రైవ్, SD కార్డ్ లేదా ఫోన్‌లో ఇంకో చోటు). "
+                        + "ఫైళ్లు అక్కడికి కాపీ అవుతాయి, సైజు సరిపోయిందని చూసిన తర్వాతే ఇక్కడ నుంచి తీసేస్తాం. "
+                        + "కాపీ విఫలమైతే అసలు ఫైల్ అలాగే ఉంటుంది.")
+                .setPositiveButton("ఫోల్డర్ ఎంచుకో", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        try {
+                            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_MOVE);
+                        } catch (Exception e) {
+                            toast("ఫోల్డర్ ఎంచుకునే సౌకర్యం ఈ ఫోన్‌లో లేదు");
+                        }
+                    }
+                })
+                .setNegativeButton("వద్దు", null).show();
+    }
+
+    void doMove(final android.net.Uri tree) {
+        final ArrayList<Scanner.Item> f = moveSel;
+        if (f == null || f.isEmpty()) return;
+        final android.app.ProgressDialog pd = new android.app.ProgressDialog(this);
+        pd.setMessage("తరలిస్తున్నాను... ఆపకండి");
+        pd.setCancelable(false);
+        pd.show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final ArrayList<String> errs = new ArrayList<>();
+                final ArrayList<Scanner.Item> done = new ArrayList<>();
+                long bytes = 0;
+                android.content.ContentResolver cr = getContentResolver();
+                android.net.Uri parent = android.provider.DocumentsContract.buildDocumentUriUsingTree(
+                        tree, android.provider.DocumentsContract.getTreeDocumentId(tree));
+                for (Scanner.Item it : f) {
+                    android.net.Uri dst = null;
+                    boolean copied = false;
+                    try {
+                        dst = android.provider.DocumentsContract.createDocument(cr, parent,
+                                ShareProvider.mimeOf(it.f.getName()), it.f.getName());
+                        if (dst == null) throw new java.io.IOException("ఫోల్డర్‌లో రాయలేకపోయాను");
+                        java.io.InputStream in = new java.io.FileInputStream(it.f);
+                        java.io.OutputStream out = cr.openOutputStream(dst);
+                        if (out == null) {
+                            in.close();
+                            throw new java.io.IOException("రాయలేకపోయాను");
+                        }
+                        long n = 0;
+                        byte[] buf = new byte[256 * 1024];
+                        int r;
+                        try {
+                            while ((r = in.read(buf)) > 0) {
+                                out.write(buf, 0, r);
+                                n += r;
+                            }
+                            out.flush();
+                        } finally {
+                            try { in.close(); } catch (Exception ig) { }
+                            try { out.close(); } catch (Exception ig) { }
+                        }
+                        long dsz = -1;
+                        android.database.Cursor c = cr.query(dst, new String[]{
+                                android.provider.DocumentsContract.Document.COLUMN_SIZE}, null, null, null);
+                        if (c != null) {
+                            if (c.moveToFirst() && !c.isNull(0)) dsz = c.getLong(0);
+                            c.close();
+                        }
+                        if (n != it.f.length() || (dsz >= 0 && dsz != n)) {
+                            throw new java.io.IOException("కాపీ సైజు సరిపోలేదు");
+                        }
+                        copied = true;
+                        if (!it.f.delete() && it.f.exists()) {
+                            throw new java.io.IOException("కాపీ అయింది కానీ అసలు ఫైల్ తీయలేకపోయాను (రెండు చోట్లా ఉంది)");
+                        }
+                        bytes += n;
+                        done.add(it);
+                    } catch (Exception e) {
+                        errs.add(it.f.getName() + ": " + (e.getMessage() == null ? "విఫలం" : e.getMessage()));
+                        if (!copied && dst != null) {
+                            try { android.provider.DocumentsContract.deleteDocument(cr, dst); } catch (Exception ig) { }
+                        }
+                    }
+                }
+                final long mb = bytes;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        pd.dismiss();
+                        for (Scanner.Cat c : cats) {
+                            java.util.Iterator<Scanner.Item> iter = c.items.iterator();
+                            while (iter.hasNext()) {
+                                Scanner.Item x = iter.next();
+                                for (Scanner.Item d : done) {
+                                    if (d.f.getAbsolutePath().equals(x.f.getAbsolutePath())) {
+                                        iter.remove();
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        StringBuilder m = new StringBuilder();
+                        m.append("✅ తరలించినవి: ").append(done.size()).append(" ఫైళ్లు\nఫోన్‌లో ఖాళీ అయింది: ").append(Util.size(mb));
+                        if (!errs.isEmpty()) {
+                            m.append("\n\n⚠ తరలించలేనివి:\n");
+                            for (int i = 0; i < errs.size() && i < 5; i++) m.append("• ").append(errs.get(i)).append("\n");
+                        }
+                        new AlertDialog.Builder(MainActivity.this).setTitle("తరలింపు ఫలితం")
+                                .setMessage(m.toString()).setPositiveButton("సరే", null).show();
+                        if (screen == S_FILES) showFiles(); else showResults();
+                    }
+                });
+            }
+        }).start();
     }
 
     // ---------- క్లీన్ ----------
