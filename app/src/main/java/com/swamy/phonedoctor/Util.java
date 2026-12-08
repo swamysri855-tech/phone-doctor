@@ -58,6 +58,22 @@ public class Util {
         }
     }
 
+    /** ఫైల్ తీయలేకపోవడానికి కారణం (తెలుగులో) */
+    static String reason(Exception e, java.io.File f) {
+        String m = (e.getClass().getSimpleName() + " " + e.getMessage()).toLowerCase(Locale.ROOT);
+        String p = f == null ? "" : f.getAbsolutePath();
+        if (p.contains("/Android/data/") || p.contains("/Android/obb/")) {
+            return "వేరే యాప్ ప్రైవేట్ ఫోల్డర్ (ఫోన్ అనుమతించదు)";
+        }
+        if (m.contains("enospc") || m.contains("no space")) return "ఖాళీ స్థలం సరిపోలేదు";
+        if (m.contains("erofs") || m.contains("read-only")) return "చదవడానికి మాత్రమే ఉన్న స్థలం";
+        if (m.contains("ebusy") || m.contains("busy")) return "ఫైల్ వాడుకలో ఉంది";
+        if (m.contains("eacces") || m.contains("permission") || m.contains("accessdenied") || m.contains("eperm")) {
+            return "అనుమతి లేదు";
+        }
+        return "ఫోన్ ఒప్పుకోలేదు";
+    }
+
     /** returns {total, free} in bytes */
     static long[] storage() {
         try {

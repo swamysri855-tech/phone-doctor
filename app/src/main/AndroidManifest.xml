@@ -15,7 +15,7 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@drawable/pd_icon"
         android:label="ఫోన్ డాక్టర్"
         android:requestLegacyExternalStorage="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
@@ -29,6 +29,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <provider
+            android:name=".ShareProvider"
+            android:authorities="com.swamy.phonedoctor.share"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <service
             android:name=".GuardVpnService"

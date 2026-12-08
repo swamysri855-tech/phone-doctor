@@ -76,29 +76,40 @@ public class Trash {
         }
     }
 
+    /** చివరి మూవ్ విఫలమైతే కారణం ఇక్కడ ఉంటుంది */
+    static String lastErr = "";
+
     static boolean moveFile(File src, File dst) {
+        lastErr = "";
         if (src.renameTo(dst)) return true;
-        try (InputStream in = new FileInputStream(src);
-             OutputStream out = new FileOutputStream(dst)) {
-            byte[] buf = new byte[65536];
-            int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        try {
+            java.nio.file.Files.move(src.toPath(), dst.toPath());
+            return true;
         } catch (Exception e) {
-            dst.delete();
-            return false;
+            lastErr = Util.reason(e, src);
+            try {
+                if (dst.exists() && src.exists()) dst.delete();
+            } catch (Exception ignored) {
+            }
         }
-        if (src.delete()) return true;
-        dst.delete();
         return false;
     }
 
-    /** ఫైళ్లను బుట్టకు పంపుతుంది. విజయవంతంగా వెళ్లిన అసలు ఫైళ్ల జాబితా ఇస్తుంది. */
-    static synchronized ArrayList<File> moveAll(List<File> files) {
+    /**
+     * ఫైళ్లను బుట్టకు పంపుతుంది. విజయవంతంగా వెళ్లిన (లేదా ఇప్పటికే లేని) అసలు ఫైళ్ల జాబితా ఇస్తుంది.
+     * errors లో "పేరు — కారణం" వస్తుంది, bytesOut[0] లో నిజంగా తరలిన సైజ్.
+     */
+    static synchronized ArrayList<File> moveAll(List<File> files, List<String> errors, long[] bytesOut) {
         ArrayList<File> moved = new ArrayList<>();
         ArrayList<Entry> list = load();
         long now = System.currentTimeMillis();
         File d = dir();
+        long bytes = 0;
         for (File f : files) {
+            if (!f.exists()) {
+                moved.add(f);
+                continue;
+            }
             if (!f.isFile()) continue;
             counter++;
             String stored = now + "_" + counter + "_" + f.getName().replace('\t', ' ');
@@ -112,10 +123,23 @@ public class Trash {
                 e.size = sz;
                 list.add(e);
                 moved.add(f);
+                bytes += sz;
+            } else if (errors != null) {
+                errors.add(f.getName() + " — " + lastErr);
             }
         }
         save(list);
+        if (bytesOut != null && bytesOut.length > 0) bytesOut[0] = bytes;
         return moved;
+    }
+
+    static long totalSize() {
+        long s = 0;
+        try {
+            for (Entry e : load()) s += e.size;
+        } catch (Exception ignored) {
+        }
+        return s;
     }
 
     static synchronized int restore(List<Entry> sel) {

@@ -21,6 +21,9 @@ public class BootReceiver extends BroadcastReceiver {
             if (Util.prefs(ctx).getBoolean("weekly", false)) {
                 WeeklyJob.schedule(ctx, true);
             }
+            if (Util.prefs(ctx).getBoolean("low_alert", true)) {
+                WeeklyJob.scheduleLow(ctx, true);
+            }
         } catch (Exception ignored) {
         }
     }

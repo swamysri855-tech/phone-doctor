@@ -57,6 +57,7 @@ public class Scanner {
         public int done;
         public int failed;
         public long bytes;
+        public ArrayList<String> errors = new ArrayList<>();
     }
 
     private static final String[] PROTECTED_TOP = {
@@ -81,6 +82,7 @@ public class Scanner {
         HashMap<Long, ArrayList<File>> sizeMap = new HashMap<>();
         int dupCandidates = 0;
         long ageMs;
+        long largeBytes;
         long now;
         int counter = 0;
         Progress p;
@@ -116,6 +118,8 @@ public class Scanner {
         int days = Util.prefs(ctx).getInt("days", 60);
         boolean sent = Util.prefs(ctx).getBoolean("sent", false);
         State st = new State();
+        int largeMb = Util.prefs(ctx).getInt("large_mb", 100);
+        st.largeBytes = largeMb * 1024L * 1024L;
         st.p = p;
         st.now = System.currentTimeMillis();
         st.ageMs = days * DAY;
@@ -128,7 +132,7 @@ public class Scanner {
                 "ఇన్‌స్టాల్ అయిపోయినవే తీయండి. మీకు కావాల్సిన APK లను ఎంచుకోకండి.", false);
         st.dupes = new Cat("dupes", "డూప్లికేట్ ఫైళ్లు",
                 "ఒకే రకమైన ఫైళ్లలో పాతదాన్ని ఉంచి, మిగతావి చూపిస్తాం.", false);
-        st.large = new Cat("large", "100 MB కంటే పెద్ద ఫైళ్లు",
+        st.large = new Cat("large", largeMb + " MB కంటే పెద్ద ఫైళ్లు",
                 "ఒక్కొక్కటి చూసి మాత్రమే ఎంచుకోండి.", false);
         st.dl = new Cat("dl", "పాత డౌన్లోడ్స్ (" + days + " రోజులకు పైగా)",
                 "Download ఫోల్డర్‌లో పాతవి. చూసి ఎంచుకోండి.", false);
@@ -160,7 +164,7 @@ public class Scanner {
                     return Long.compare(b.size, a.size);
                 }
             });
-            for (int i = 0; i < st.largeCand.size() && i < 50; i++) {
+            for (int i = 0; i < st.largeCand.size() && i < 100; i++) {
                 st.large.items.add(st.largeCand.get(i));
             }
             findDuplicates(st);
@@ -245,7 +249,7 @@ public class Scanner {
                     if (top.equals("Download") && st.now - mt > st.ageMs) {
                         st.dl.items.add(mk(c, len, mt, false, false));
                     }
-                    if (len > 100L * 1024 * 1024) {
+                    if (len > st.largeBytes) {
                         st.largeCand.add(mk(c, len, mt, false, false));
                     }
                     if (len >= 51200 && DUP_TOPS.contains(top) && st.dupCandidates < 30000) {
@@ -421,21 +425,27 @@ public class Scanner {
         if (permanent) {
             for (File f : files) {
                 long sz = f.length();
-                if (f.delete()) {
-                    r.done++;
-                    r.bytes += sz;
-                    touched.add(f.getAbsolutePath());
-                } else {
+                try {
+                    java.nio.file.Files.deleteIfExists(f.toPath());
+                    if (!f.exists()) {
+                        r.done++;
+                        r.bytes += sz;
+                        touched.add(f.getAbsolutePath());
+                    } else {
+                        r.failed++;
+                        r.errors.add(f.getName() + " — ఫైల్ ఇంకా ఉంది");
+                    }
+                } catch (Exception e) {
                     r.failed++;
+                    r.errors.add(f.getName() + " — " + Util.reason(e, f));
                 }
             }
         } else {
-            long total = 0;
-            for (File f : files) total += f.length();
-            ArrayList<File> moved = Trash.moveAll(files);
+            long[] mb = new long[1];
+            ArrayList<File> moved = Trash.moveAll(files, r.errors, mb);
             r.done += moved.size();
             r.failed += files.size() - moved.size();
-            r.bytes = total;
+            r.bytes = mb[0];
             for (File f : moved) touched.add(f.getAbsolutePath());
         }
         Collections.sort(dirs, new Comparator<Item>() {
@@ -445,8 +455,11 @@ public class Scanner {
             }
         });
         for (Item d : dirs) {
-            if (d.f.delete()) r.done++;
-            else r.failed++;
+            if (d.f.delete() || !d.f.exists()) r.done++;
+            else {
+                r.failed++;
+                r.errors.add(d.f.getName() + " — ఫోల్డర్ ఖాళీ కాదు లేదా అనుమతి లేదు");
+            }
         }
         try {
             int n = Math.min(touched.size(), 1500);

@@ -2,6 +2,11 @@ plugins {
     id 'com.android.application'
 }
 
+// GitHub Actions ప్రతి బిల్డ్‌కు run number ఇస్తుంది -> versionCode ఎప్పుడూ పెరుగుతూ ఉంటుంది
+def vc = (project.findProperty('vCode') ?: '1').toString().toInteger()
+def ksFile = file('release.jks')
+def ksPass = System.getenv('KS_PASS') ?: 'pd-ayurvahini-2026'
+
 android {
     namespace 'com.swamy.phonedoctor'
     compileSdk 34
@@ -10,14 +15,52 @@ android {
         applicationId "com.swamy.phonedoctor"
         minSdk 26
         targetSdk 34
-        versionCode 1
-        versionName "1.0"
+        versionCode vc * 2
+        versionName "1.1"
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    signingConfigs {
+        release {
+            if (ksFile.exists()) {
+                storeFile ksFile
+                storePassword ksPass
+                keyAlias 'pdkey'
+                keyPassword ksPass
+            }
+        }
+    }
+
+    // office = ఆఫీస్/ఇతరులకు పంపే శుభ్రమైన వెర్షన్ (క్లీనింగ్ మాత్రమే)
+    // full   = మీ సొంత ఫోన్ కోసం పూర్తి వెర్షన్ (తర్వాత మీటింగ్ మోడ్ కలుస్తుంది). ఒకే యాప్ ID, ఒకే సంతకం -> office పైన అప్‌డేట్ అవుతుంది.
+    flavorDimensions 'ver'
+    productFlavors {
+        office {
+            dimension 'ver'
+            buildConfigField 'boolean', 'FULL', 'false'
+            versionCode vc * 2
+        }
+        full {
+            dimension 'ver'
+            buildConfigField 'boolean', 'FULL', 'true'
+            versionCode vc * 2 + 1
+            versionNameSuffix '-full'
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
+            signingConfig ksFile.exists() ? signingConfigs.release : signingConfigs.debug
         }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
     }
 
     compileOptions {

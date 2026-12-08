@@ -15,7 +15,54 @@ import android.content.Intent;
 /** వారానికి ఒకసారి స్టోరేజ్ చూసి "క్లీన్ చేయమంటారా?" అని గుర్తు చేస్తుంది. ఏదీ దానంతట అదే తీసేయదు. */
 public class WeeklyJob extends JobService {
     static final int JOB_ID = 4401;
+    static final int JOB_LOW = 4402;
     static final String CHANNEL = "pd_weekly";
+    static final String CHANNEL_LOW = "pd_low";
+
+    /** స్టోరేజ్ 15% కంటే తక్కువ ఖాళీ అయితే (రోజుకు ఒకసారి) హెచ్చరిక. ప్రతి 6 గంటలకు చూస్తుంది. */
+    static void scheduleLow(Context c, boolean on) {
+        JobScheduler js = (JobScheduler) c.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+        if (js == null) return;
+        if (!on) {
+            js.cancel(JOB_LOW);
+            return;
+        }
+        for (JobInfo j : js.getAllPendingJobs()) {
+            if (j.getId() == JOB_LOW) return;
+        }
+        JobInfo ji = new JobInfo.Builder(JOB_LOW, new ComponentName(c, WeeklyJob.class))
+                .setPeriodic(6L * 3600 * 1000)
+                .setPersisted(true)
+                .build();
+        js.schedule(ji);
+    }
+
+    private void checkLow() {
+        long[] st = Util.storage();
+        int freePct = (int) (st[1] * 100 / Math.max(1, st[0]));
+        if (freePct >= 15) return;
+        long last = Util.prefs(this).getLong("low_last", 0);
+        long now = System.currentTimeMillis();
+        if (now - last < 20L * 3600 * 1000) return;
+        Util.prefs(this).edit().putLong("low_last", now).apply();
+        String text = "ఫోన్ మెమరీ ఖాళీ " + freePct + "% మాత్రమే ఉంది (కనీసం 15% ఉండాలి). "
+                + "ఫోన్ నెమ్మదిస్తుంది, కాల్ స్క్రీన్ ఆలస్యం అవుతుంది. ఇప్పుడే క్లీన్ చేయండి.";
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL_LOW, "మెమరీ తక్కువ హెచ్చరిక",
+                NotificationManager.IMPORTANCE_HIGH));
+        PendingIntent pi = PendingIntent.getActivity(this, 1,
+                new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        Notification n = new Notification.Builder(this, CHANNEL_LOW)
+                .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                .setContentTitle("ఫోన్ డాక్టర్: మెమరీ తక్కువ!")
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .build();
+        nm.notify(7002, n);
+    }
 
     static void schedule(Context c, boolean on) {
         JobScheduler js = (JobScheduler) c.getSystemService(Context.JOB_SCHEDULER_SERVICE);
@@ -37,7 +84,8 @@ public class WeeklyJob extends JobService {
             @Override
             public void run() {
                 try {
-                    check();
+                    if (params.getJobId() == JOB_LOW) checkLow();
+                    else check();
                 } catch (Throwable ignored) {
                 }
                 jobFinished(params, false);

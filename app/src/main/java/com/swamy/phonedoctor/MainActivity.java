@@ -7,13 +7,23 @@ import android.app.usage.NetworkStats;
 import android.app.usage.NetworkStatsManager;
 import android.app.usage.UsageStats;
 import android.app.usage.UsageStatsManager;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Outline;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaMetadataRetriever;
 import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.net.VpnService;
@@ -22,13 +32,16 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ProgressBar;
@@ -37,14 +50,20 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.InputStream;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
 
@@ -60,7 +79,7 @@ public class MainActivity extends Activity {
     static final int REQ_PERM = 11;
     static final int REQ_NOTIF = 12;
 
-    static final int S_HOME = 0, S_RES = 1, S_FILES = 2, S_APPS = 3, S_WA = 5, S_TRASH = 6, S_SET = 7, S_SCAN = 9;
+    static final int S_HOME = 0, S_RES = 1, S_FILES = 2, S_APPS = 3, S_WA = 5, S_TRASH = 6, S_SET = 7, S_SCAN = 9, S_ABOUT = 10;
 
     static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
     static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
@@ -73,6 +92,18 @@ public class MainActivity extends Activity {
     ArrayList<Scanner.Cat> cats = null;
     Scanner.Cat openCat = null;
     TextView sumTv = null;
+    StorageBar sumBar = null;
+
+    final ExecutorService pool = Executors.newFixedThreadPool(2);
+    final LruCache<String, Bitmap> thumbCache = new LruCache<String, Bitmap>(24 * 1024 * 1024) {
+        @Override
+        protected int sizeOf(String k, Bitmap b) {
+            return b.getByteCount();
+        }
+    };
+    static final Set<String> IMG = new HashSet<>(Arrays.asList("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif"));
+    static final Set<String> VID = new HashSet<>(Arrays.asList("mp4", "mkv", "3gp", "mov", "avi", "webm", "m4v", "mpg", "mpeg", "flv", "ts"));
+    static final Set<String> AUD = new HashSet<>(Arrays.asList("mp3", "m4a", "aac", "wav", "ogg", "opus", "amr", "flac", "wma"));
 
     ArrayList<AppRow> apps = null;
     boolean appsLoading = false;
@@ -115,6 +146,13 @@ public class MainActivity extends Activity {
             }
         }).start();
         showHome();
+        if (Util.prefs(this).getBoolean("low_alert", true)) {
+            try {
+                WeeklyJob.scheduleLow(this, true);
+            } catch (Exception ignored) {
+            }
+        }
+        if (!Util.prefs(this).getBoolean("welcomed", false)) showWelcome();
     }
 
     @Override
@@ -261,6 +299,17 @@ public class MainActivity extends Activity {
         root.addView(bar, new LinearLayout.LayoutParams(MATCH, WRAP));
         root.addView(body, new LinearLayout.LayoutParams(MATCH, 0, 1f));
         if (bottom != null) root.addView(bottom, new LinearLayout.LayoutParams(MATCH, WRAP));
+        TextView foot = tv(Branding.FOOTER, 11, false, C_GREY);
+        foot.setGravity(Gravity.CENTER);
+        foot.setPadding(dp(8), dp(5), dp(8), dp(6));
+        foot.setBackgroundColor(0xFFE4ECE6);
+        foot.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openUrl(Branding.SITE);
+            }
+        });
+        root.addView(foot, new LinearLayout.LayoutParams(MATCH, WRAP));
     }
 
     LinearLayout bottomBar() {
@@ -331,11 +380,457 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ====================== బ్రాండింగ్, షేర్, ఫైల్ ప్రివ్యూ ======================
+
+    void openUrl(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            toast("బ్రౌజర్ తెరవలేకపోయాను");
+        }
+    }
+
+    void dial() {
+        try {
+            startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Branding.PHONE)));
+        } catch (Exception e) {
+            toast("ఫోన్ యాప్ తెరవలేకపోయాను");
+        }
+    }
+
+    void shareApk() {
+        try {
+            Uri u = ShareProvider.forApk();
+            Intent i = new Intent(Intent.ACTION_SEND);
+            i.setType("application/vnd.android.package-archive");
+            i.putExtra(Intent.EXTRA_STREAM, u);
+            i.putExtra(Intent.EXTRA_TEXT, "ఫోన్ డాక్టర్ — ఆయుర్వాహిని తయారీ\nఅసలు యాప్, కొత్త వెర్షన్: " + Branding.SITE);
+            i.setClipData(ClipData.newRawUri("apk", u));
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(i, "యాప్ షేర్ చేయండి"));
+        } catch (Exception e) {
+            toast("షేర్ చేయలేకపోయాను");
+        }
+    }
+
+    void shareLink() {
+        try {
+            Intent i = new Intent(Intent.ACTION_SEND);
+            i.setType("text/plain");
+            i.putExtra(Intent.EXTRA_TEXT, "ఫోన్ డాక్టర్ — ఫోన్ క్లీనింగ్ యాప్ (ఆయుర్వాహిని తయారీ)\nఅసలు యాప్ ఇక్కడ: " + Branding.SITE);
+            startActivity(Intent.createChooser(i, "లింక్ షేర్ చేయండి"));
+        } catch (Exception e) {
+            toast("షేర్ చేయలేకపోయాను");
+        }
+    }
+
+    void shareDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("ఈ యాప్‌ను షేర్ చేయండి")
+                .setItems(new String[]{"📦 యాప్ ఫైల్ (APK) పంపు", "🔗 వెబ్‌సైట్ లింక్ మాత్రమే పంపు"},
+                        new android.content.DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(android.content.DialogInterface d, int which) {
+                                if (which == 0) shareApk();
+                                else shareLink();
+                            }
+                        })
+                .setNegativeButton("వద్దు", null)
+                .show();
+    }
+
+    void openFile(File f) {
+        try {
+            Uri u = ShareProvider.forFile(f);
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(u, ShareProvider.mimeOf(f.getName()));
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(i);
+        } catch (Exception e) {
+            toast("ఈ ఫైల్ తెరవడానికి ఫోన్‌లో యాప్ లేదు");
+        }
+    }
+
+    /** బుట్టలో ఉన్న ఫైల్ పేరు మారి ఉంటుంది కాబట్టి, అసలు పేరు పొడిగింపుతో తెరుస్తాం */
+    void openStored(File stored, String origPath) {
+        try {
+            Uri u = ShareProvider.forFile(stored);
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(u, ShareProvider.mimeOf(new File(origPath).getName()));
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(i);
+        } catch (Exception e) {
+            toast("ఈ ఫైల్ తెరవడానికి ఫోన్‌లో యాప్ లేదు");
+        }
+    }
+
+    static String extOf(String name) {
+        int d = name.lastIndexOf('.');
+        return d < 0 ? "" : name.substring(d + 1).toLowerCase(Locale.ROOT);
+    }
+
+    String emojiFor(File f, boolean dir) {
+        if (dir) return "📁";
+        String e = extOf(f.getName());
+        if (IMG.contains(e)) return "🖼";
+        if (VID.contains(e)) return "🎬";
+        if (AUD.contains(e)) return "🎵";
+        if (e.equals("apk")) return "📦";
+        if (e.equals("pdf")) return "📕";
+        if (e.equals("zip") || e.equals("rar") || e.equals("7z")) return "🗜";
+        if (e.equals("xls") || e.equals("xlsx") || e.equals("csv")) return "📊";
+        return "📄";
+    }
+
+    Bitmap makeThumb(File f, boolean video) {
+        try {
+            if (!video) {
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+                int sample = 1;
+                int mx = Math.max(o.outWidth, o.outHeight);
+                while (mx / (sample * 2) >= 160) sample *= 2;
+                BitmapFactory.Options o2 = new BitmapFactory.Options();
+                o2.inSampleSize = sample;
+                return BitmapFactory.decodeFile(f.getAbsolutePath(), o2);
+            }
+            MediaMetadataRetriever m = new MediaMetadataRetriever();
+            try {
+                m.setDataSource(f.getAbsolutePath());
+                Bitmap b = m.getFrameAtTime(-1);
+                if (b == null) return null;
+                int w = b.getWidth(), h = b.getHeight();
+                float sc = 160f / Math.max(w, h);
+                if (sc < 1f) {
+                    b = Bitmap.createScaledBitmap(b, Math.max(1, (int) (w * sc)), Math.max(1, (int) (h * sc)), true);
+                }
+                return b;
+            } finally {
+                try {
+                    m.release();
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** ఫైల్ పక్కన చూపే చిన్న బొమ్మ: ఫోటో/వీడియోకు నిజమైన ప్రివ్యూ, మిగతావాటికి గుర్తు. */
+    View thumbBox(final File f, boolean dir) {
+        FrameLayout box = new FrameLayout(this);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(0xFFE3ECE6);
+        g.setCornerRadius(dp(8));
+        box.setBackground(g);
+        TextView em = tv(emojiFor(f, dir), 26, false, C_GREY);
+        em.setGravity(Gravity.CENTER);
+        box.addView(em, new FrameLayout.LayoutParams(MATCH, MATCH));
+        String e = extOf(f.getName());
+        final boolean isVid = VID.contains(e);
+        final boolean isImg = IMG.contains(e);
+        if (!dir && (isVid || isImg)) {
+            final ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            iv.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View v, Outline o) {
+                    o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(8));
+                }
+            });
+            iv.setClipToOutline(true);
+            box.addView(iv, new FrameLayout.LayoutParams(MATCH, MATCH));
+            final String key = f.getAbsolutePath() + "|" + f.lastModified();
+            Bitmap cached = thumbCache.get(key);
+            if (cached != null) {
+                iv.setImageBitmap(cached);
+            } else {
+                pool.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        final Bitmap b = makeThumb(f, isVid);
+                        if (b == null) return;
+                        thumbCache.put(key, b);
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                iv.setImageBitmap(b);
+                            }
+                        });
+                    }
+                });
+            }
+            if (isVid) {
+                TextView pl = tv("▶", 20, true, Color.WHITE);
+                pl.setGravity(Gravity.CENTER);
+                pl.setShadowLayer(6, 0, 0, Color.BLACK);
+                box.addView(pl, new FrameLayout.LayoutParams(MATCH, MATCH));
+            }
+        }
+        return box;
+    }
+
+    /** ఫోన్ మెమరీ బార్: ఖాళీ %, 15% కనిష్ఠ గీత, ఎంచుకున్నవి తీస్తే ఎంత ఖాళీ అవుతుందో. */
+    class StorageBar extends View {
+        long total = 1, free = 0, sel = 0;
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        StorageBar(Context c) {
+            super(c);
+        }
+
+        void set(long total, long free, long sel) {
+            this.total = Math.max(1, total);
+            this.free = free;
+            this.sel = sel;
+            invalidate();
+        }
+
+        void setSel(long sel) {
+            this.sel = sel;
+            invalidate();
+        }
+
+        @Override
+        protected void onMeasure(int w, int h) {
+            setMeasuredDimension(MeasureSpec.getSize(w), dp(38));
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            int w = getWidth();
+            int top = dp(2);
+            int bh = dp(16);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFFDDE5DF);
+            c.drawRoundRect(new RectF(0, top, w, top + bh), dp(8), dp(8), p);
+            float used = Math.min(1f, (float) (total - free) / total);
+            float selF = Math.min(used, (float) sel / total);
+            boolean low = (1f - used) < 0.15f;
+            p.setColor(low ? C_RED : C_GREEN);
+            float keep = w * (used - selF);
+            if (keep > 0) c.drawRoundRect(new RectF(0, top, Math.max(keep, dp(8)), top + bh), dp(8), dp(8), p);
+            if (selF > 0) {
+                p.setColor(C_AMBER);
+                c.drawRect(new RectF(keep, top, w * used, top + bh), p);
+            }
+            float x = w * 0.85f;
+            p.setColor(0xFF263238);
+            p.setStrokeWidth(dp(2));
+            c.drawLine(x, 0, x, top + bh + dp(3), p);
+            p.setTextSize(dp(10));
+            p.setColor(0xFF263238);
+            String t = "15% ఖాళీ ఇక్కడ";
+            c.drawText(t, x - p.measureText(t) - dp(3), top + bh + dp(14), p);
+        }
+    }
+
+    LinearLayout storageBlock(boolean forResults) {
+        long[] st = Util.storage();
+        long total = Math.max(1, st[0]);
+        long free = st[1];
+        int freePct = (int) (free * 100 / total);
+        LinearLayout b = col();
+        LinearLayout top = row();
+        top.addView(tv(freePct + "%", 32, true, freePct < 15 ? C_RED : C_GREEN));
+        LinearLayout t = col();
+        t.setPadding(dp(10), 0, 0, 0);
+        t.addView(tv("ఫోన్ మెమరీ ఖాళీ", 14, true, C_DARK));
+        t.addView(tv(Util.size(free) + " ఖాళీ • " + Util.size(total - free) + " వాడారు • మొత్తం " + Util.size(total),
+                12, false, C_GREY));
+        top.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        b.addView(top);
+        StorageBar bar = new StorageBar(this);
+        bar.set(total, free, 0);
+        b.addView(bar, new LinearLayout.LayoutParams(MATCH, WRAP));
+        long need = total * 15 / 100 - free;
+        if (need > 0) {
+            b.addView(tv("⚠ కనీసం 15% ఖాళీ ఉండాలి. ఇంకా " + Util.size(need) + " తీయాలి.", 12, true, C_RED));
+        } else {
+            b.addView(tv("✔ 15% కంటే ఎక్కువ ఖాళీ ఉంది", 12, true, C_GREEN));
+        }
+        if (forResults) sumBar = bar;
+        return b;
+    }
+
+    Bitmap loadAsset(String name) {
+        try (InputStream in = getAssets().open(name)) {
+            return BitmapFactory.decodeStream(in);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    String signFp() {
+        try {
+            Signature[] sigs;
+            PackageInfo pi;
+            if (Build.VERSION.SDK_INT >= 28) {
+                pi = getPackageManager().getPackageInfo(getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+                sigs = pi.signingInfo.getApkContentsSigners();
+            } else {
+                pi = getPackageManager().getPackageInfo(getPackageName(), PackageManager.GET_SIGNATURES);
+                sigs = pi.signatures;
+            }
+            byte[] d = MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray());
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < d.length; i++) {
+                if (i > 0) sb.append(':');
+                sb.append(String.format(Locale.US, "%02X", d[i]));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "తెలియదు";
+        }
+    }
+
+    void showWelcome() {
+        Util.prefs(this).edit().putBoolean("welcomed", true).apply();
+        TextView t = tv("🌿 స్వాగతం!\n\nఈ యాప్ " + Branding.BRAND + " తయారీ — " + Branding.PERSON + ".\n\n"
+                + "మీ ఫోన్‌లోని చెత్త ఫైళ్లు, వాట్సాప్ పాత ఫైళ్లు శుభ్రం చేయడానికి, మొబైల్ డేటా అదుపులో ఉంచడానికి ఉపయోగపడుతుంది.\n\n"
+                + "ఈ యాప్‌కు ఇంటర్నెట్ అనుమతి లేదు. మీ ఫైళ్లు ఫోన్ దాటి ఎక్కడికీ వెళ్లవు.", 14, false, C_DARK);
+        t.setPadding(dp(22), dp(16), dp(22), dp(6));
+        new AlertDialog.Builder(this)
+                .setView(t)
+                .setCancelable(false)
+                .setPositiveButton("ప్రారంభించు", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        if (Build.VERSION.SDK_INT >= 33
+                                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                                != PackageManager.PERMISSION_GRANTED) {
+                            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+                        }
+                    }
+                })
+                .setNegativeButton("🌐 వెబ్‌సైట్", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        openUrl(Branding.SITE);
+                    }
+                })
+                .show();
+    }
+
+    void showAbout() {
+        LinearLayout c = col();
+        c.setPadding(0, dp(6), 0, dp(24));
+
+        LinearLayout k = card();
+        k.setGravity(Gravity.CENTER_HORIZONTAL);
+        Bitmap ph = loadAsset("photo.jpg");
+        if (ph != null) {
+            ImageView iv = new ImageView(this);
+            iv.setImageBitmap(ph);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            iv.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View v, Outline o) {
+                    o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(18));
+                }
+            });
+            iv.setClipToOutline(true);
+            LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(dp(150), dp(198));
+            pl.setMargins(0, dp(4), 0, dp(8));
+            k.addView(iv, pl);
+        }
+        TextView nm = tv(Branding.PERSON, 21, true, C_DARK);
+        nm.setGravity(Gravity.CENTER);
+        k.addView(nm);
+        TextView br = tv(Branding.BRAND + " • " + Branding.SITE_SHOW, 14, true, C_GREEN);
+        br.setGravity(Gravity.CENTER);
+        br.setPadding(0, dp(2), 0, dp(8));
+        k.addView(br);
+        TextView intro = tv(Branding.INTRO, 13, false, C_GREY);
+        intro.setGravity(Gravity.CENTER);
+        k.addView(intro);
+        ImageView lg = new ImageView(this);
+        lg.setImageResource(R.drawable.logo);
+        LinearLayout.LayoutParams lgp = new LinearLayout.LayoutParams(dp(96), dp(96));
+        lgp.setMargins(0, dp(12), 0, dp(2));
+        k.addView(lg, lgp);
+        c.addView(k);
+
+        LinearLayout b = card();
+        b.addView(btn("📞  ఫోన్ చేయండి  " + Branding.PHONE, C_GREEN, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dial();
+            }
+        }), lp(MATCH, WRAP, 0, 3));
+        b.addView(btn("🌐  వెబ్‌సైట్ చూడండి  " + Branding.SITE_SHOW, C_GREEN, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openUrl(Branding.SITE);
+            }
+        }), lp(MATCH, WRAP, 0, 3));
+        b.addView(btn("▶  యూట్యూబ్ ఛానల్ (@ayurvaahini)", C_RED, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openUrl(Branding.YOUTUBE);
+            }
+        }), lp(MATCH, WRAP, 0, 3));
+        b.addView(btn("📤  ఈ యాప్‌ను షేర్ చేయి", C_DARK, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                shareDialog();
+            }
+        }), lp(MATCH, WRAP, 0, 3));
+        b.addView(btn("⬇  కొత్త వెర్షన్ (వెబ్‌సైట్‌లో)", C_LIGHT, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openUrl(Branding.SITE);
+            }
+        }), lp(MATCH, WRAP, 0, 3));
+        c.addView(b);
+
+        LinearLayout sec = card();
+        sec.addView(tv("🔒 ఇది అసలు యాప్ అని ఎలా తెలుసుకోవాలి?", 14, true, C_DARK));
+        sec.addView(tv("అసలు యాప్ " + Branding.SITE_SHOW + " నుంచి మాత్రమే తీసుకోండి. వేరే చోట నుంచి వచ్చిన కాపీలను నమ్మవద్దు.\n\n"
+                + "ఈ యాప్ సంతకం గుర్తు (SHA-256):\n" + signFp() + "\n\n"
+                + "ఈ గుర్తు వెబ్‌సైట్‌లో చెప్పిన గుర్తుతో సరిపోతేనే అసలైనది. ఈ యాప్‌కు ఇంటర్నెట్ అనుమతి లేదు.",
+                12, false, C_GREY));
+        sec.addView(tv("ఫోన్ డాక్టర్ — వెర్షన్ " + Branding.VERSION, 12, true, C_GREY));
+        c.addView(sec);
+
+        setScreen(S_ABOUT, "మా గురించి", sv(c), null);
+    }
+
     // ====================== హోమ్ ======================
 
     void showHome() {
         LinearLayout c = col();
         c.setPadding(0, dp(6), 0, dp(24));
+
+        LinearLayout brand = card();
+        LinearLayout brRow = row();
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.logo);
+        brRow.addView(logo, new LinearLayout.LayoutParams(dp(62), dp(62)));
+        LinearLayout brTxt = col();
+        brTxt.setPadding(dp(12), 0, 0, 0);
+        brTxt.addView(tv(Branding.BRAND, 20, true, C_DARK));
+        brTxt.addView(tv(Branding.PERSON, 13, false, C_GREY));
+        brTxt.addView(tv(Branding.SITE_SHOW, 12, true, C_GREEN));
+        brRow.addView(brTxt, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        brand.addView(brRow);
+        LinearLayout brBtns = row();
+        brBtns.addView(sbtn("🌿 వెబ్‌సైట్ చూడండి", C_GREEN, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openUrl(Branding.SITE);
+            }
+        }), lp(0, WRAP, 1f, 2));
+        brBtns.addView(sbtn("ℹ మా గురించి", C_DARK, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showAbout();
+            }
+        }), lp(0, WRAP, 1f, 2));
+        brand.addView(brBtns);
+        c.addView(brand);
 
         if (!Util.hasAllFiles(this)) {
             LinearLayout k = card();
@@ -391,12 +886,7 @@ public class MainActivity extends Activity {
                 : "జాగ్రత్త — స్టోరేజ్ నిండిపోతోంది"), 13, false, C_GREY));
         top.addView(txt);
         h.addView(top);
-        ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        pb.setMax(100);
-        pb.setProgress(usedPct);
-        h.addView(pb, new LinearLayout.LayoutParams(MATCH, dp(14)));
-        h.addView(tv("స్టోరేజ్: " + Util.size(total - free) + " వాడారు • " + Util.size(free)
-                + " ఖాళీ (" + freePct + "%)", 13, false, C_GREY));
+        h.addView(storageBlock(false), new LinearLayout.LayoutParams(MATCH, WRAP));
         h.addView(tv("RAM: " + Util.size(mi.availMem) + " ఖాళీ / మొత్తం " + Util.size(mi.totalMem)
                 + " (" + ramFreePct + "%)", 13, false, C_GREY));
         c.addView(h);
@@ -476,6 +966,12 @@ public class MainActivity extends Activity {
                 showSettings();
             }
         }), lp(MATCH, WRAP, 0, 8));
+        c.addView(bigBtn("📤  ఈ యాప్‌ను షేర్ చేయి", C_DARK, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                shareDialog();
+            }
+        }), lp(MATCH, WRAP, 0, 8));
 
         setScreen(S_HOME, "ఫోన్ డాక్టర్", sv(c), null);
     }
@@ -546,7 +1042,13 @@ public class MainActivity extends Activity {
         ArrayList<Scanner.Item> sel = Scanner.uniqueSelected(cats);
         long s = 0;
         for (Scanner.Item i : sel) s += i.size;
-        sumTv.setText("ఎంచుకున్నవి: " + sel.size() + " ఫైళ్లు • " + Util.size(s));
+        String proj = "";
+        if (sumBar != null) {
+            sumBar.setSel(s);
+            int np = (int) (Math.min(sumBar.total, sumBar.free + s) * 100 / sumBar.total);
+            proj = "\nశాశ్వతంగా తొలగిస్తే ఖాళీ → " + np + "%";
+        }
+        sumTv.setText("ఎంచుకున్నవి: " + sel.size() + " ఫైళ్లు • " + Util.size(s) + proj);
     }
 
     void showResults() {
@@ -556,11 +1058,15 @@ public class MainActivity extends Activity {
         }
         LinearLayout c = col();
         c.setPadding(0, dp(6), 0, dp(20));
+        LinearLayout sc = card();
+        sc.addView(storageBlock(true));
+        c.addView(sc);
         sumTv = tv("", 16, true, C_DARK);
         sumTv.setPadding(dp(14), dp(8), dp(14), dp(2));
         c.addView(sumTv);
         TextView hint = tv("ఏవి తీయాలో టిక్ చేయండి. 'చూడు ›' నొక్కి ఫైళ్లను ఒక్కొక్కటిగా చూడవచ్చు. "
-                + "టిక్ లేని వాటిని ముట్టుకోం.", 12, false, C_GREY);
+                + "టిక్ లేని వాటిని ముట్టుకోం.\n💡 'బుట్టకు పంపు' చేస్తే మెమరీ ఖాళీ కాదు (7 రోజులు బుట్టలో ఉంటాయి). "
+                + "వెంటనే మెమరీ ఖాళీ కావాలంటే 'శాశ్వతంగా తొలగించు' నొక్కండి.", 12, false, C_GREY);
         hint.setPadding(dp(14), 0, dp(14), dp(6));
         c.addView(hint);
         if (cats.isEmpty()) {
@@ -641,28 +1147,52 @@ public class MainActivity extends Activity {
             final Scanner.Item it = items.get(pos);
             LinearLayout r = row();
             r.setBackgroundColor(Color.WHITE);
-            r.setPadding(dp(10), dp(8), dp(10), dp(8));
+            r.setPadding(dp(8), dp(6), dp(8), dp(6));
             final CheckBox cb = new CheckBox(MainActivity.this);
             cb.setChecked(it.sel);
+            cb.setFocusable(false);
+            cb.setScaleX(1.25f);
+            cb.setScaleY(1.25f);
             cb.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     it.sel = cb.isChecked();
                 }
             });
+            View th = thumbBox(it.f, it.isDir);
             LinearLayout t = col();
-            t.addView(tv((it.isDir ? "📁 " : "") + it.f.getName(), 14, true, C_DARK));
-            t.addView(tv(Util.size(it.size) + " • " + Util.daysAgo(it.mtime) + "\n" + relPath(it.f),
-                    11, false, C_GREY));
+            t.setPadding(dp(10), 0, dp(6), 0);
+            TextView nm = tv(it.f.getName(), 14, true, C_DARK);
+            nm.setMaxLines(2);
+            t.addView(nm);
+            t.addView(tv(Util.size(it.size) + " • " + Util.daysAgo(it.mtime), 12, false, C_GREY));
+            TextView pth = tv("📂 " + relPath(it.f), 11, false, C_LIGHT);
+            pth.setMaxLines(2);
+            t.addView(pth);
             r.addView(cb);
+            r.addView(th, new LinearLayout.LayoutParams(dp(64), dp(64)));
             r.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
-            r.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    cb.setChecked(!cb.isChecked());
-                    it.sel = cb.isChecked();
-                }
-            });
+            if (!it.isDir) {
+                View.OnClickListener open = new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        openFile(it.f);
+                    }
+                };
+                th.setOnClickListener(open);
+                t.setOnClickListener(open);
+                String e = extOf(it.f.getName());
+                boolean media = VID.contains(e) || AUD.contains(e);
+                r.addView(sbtn(media ? "▶ ప్లే" : "👁 చూడు", C_DARK, open));
+            } else {
+                r.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        cb.setChecked(!cb.isChecked());
+                        it.sel = cb.isChecked();
+                    }
+                });
+            }
             return r;
         }
     }
@@ -676,6 +1206,15 @@ public class MainActivity extends Activity {
         ListView lv = new ListView(this);
         lv.setBackgroundColor(C_BG);
         final FileAdapter ad = new FileAdapter(cat.items);
+        LinearLayout hd = col();
+        LinearLayout hc = card();
+        hc.addView(storageBlock(false));
+        hd.addView(hc);
+        TextView hh = tv("👆 బొమ్మ లేదా పేరు నొక్కితే ఫైల్ తెరుచుకుంటుంది (చూసి వెనక్కి రండి). "
+                + "తీయాల్సినవాటిని ఎడమవైపు టిక్ పెట్టెతో ఎంచుకోండి.", 12, false, C_GREY);
+        hh.setPadding(dp(14), dp(2), dp(14), dp(6));
+        hd.addView(hh);
+        lv.addHeaderView(hd, null, false);
         lv.setAdapter(ad);
         LinearLayout bottom = bottomBar();
         bottom.addView(btn("అన్నీ ఎంచుకో", C_GREEN, new View.OnClickListener() {
@@ -741,9 +1280,10 @@ public class MainActivity extends Activity {
     }
 
     void runClean(final ArrayList<Scanner.Item> sel, final boolean permanent) {
+        final long[] before = Util.storage();
         final AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle("శుభ్రం చేస్తున్నాను…")
-                .setMessage("దయచేసి వేచి ఉండండి")
+                .setMessage("దయచేసి వేచి ఉండండి (పెద్ద ఫైళ్లకు కొంచెం సమయం పడుతుంది)")
                 .setCancelable(false)
                 .show();
         new Thread(new Runnable() {
@@ -766,15 +1306,42 @@ public class MainActivity extends Activity {
                             if (!c.items.isEmpty()) left.add(c);
                         }
                         cats = left;
-                        String m = r.done + " ఫైళ్లు పూర్తయ్యాయి "
-                                + (permanent ? "(" + Util.size(r.bytes) + " స్థలం ఖాళీ అయింది)"
-                                : "(బుట్టలో " + Util.size(r.bytes) + ")");
-                        if (r.failed > 0) m += "\n" + r.failed + " ఫైళ్లు తీయలేకపోయాం";
-                        new AlertDialog.Builder(MainActivity.this)
-                                .setTitle("పూర్తయింది ✔")
-                                .setMessage(m)
-                                .setPositiveButton("సరే", null)
-                                .show();
+                        long[] after = Util.storage();
+                        int bp = (int) (before[1] * 100 / Math.max(1, before[0]));
+                        int ap = (int) (after[1] * 100 / Math.max(1, after[0]));
+                        StringBuilder m = new StringBuilder();
+                        m.append("✔ ").append(r.done).append(" ఫైళ్లు పూర్తయ్యాయి\n");
+                        if (permanent) {
+                            m.append("తొలగించిన పరిమాణం: ").append(Util.size(r.bytes)).append("\n");
+                        } else {
+                            m.append("బుట్టలోకి వెళ్లింది: ").append(Util.size(r.bytes)).append("\n")
+                                    .append("⚠ బుట్టలో ఉన్నంతవరకు ఫోన్ మెమరీ ఖాళీ కాదు. నిజంగా ఖాళీ కావాలంటే "
+                                            + "'చెత్త బుట్ట' తెరిచి 'శాశ్వతంగా తొలగించు' నొక్కండి.\n");
+                        }
+                        m.append("\nమెమరీ ఖాళీ: ").append(bp).append("% → ").append(ap).append("%\n(")
+                                .append(Util.size(before[1])).append(" → ").append(Util.size(after[1])).append(")");
+                        if (r.failed > 0) {
+                            m.append("\n\n❌ ").append(r.failed).append(" ఫైళ్లు తీయలేకపోయాం:\n");
+                            int n = 0;
+                            for (String er : r.errors) {
+                                if (n++ >= 6) break;
+                                m.append("• ").append(er).append("\n");
+                            }
+                            if (r.errors.size() > 6) m.append("… ఇంకా ").append(r.errors.size() - 6).append(" ఉన్నాయి");
+                        }
+                        AlertDialog.Builder ab = new AlertDialog.Builder(MainActivity.this)
+                                .setTitle(r.failed > 0 ? "పూర్తయింది (కొన్ని మిగిలాయి)" : "పూర్తయింది ✔")
+                                .setMessage(m.toString())
+                                .setPositiveButton("సరే", null);
+                        if (!permanent && r.bytes > 0) {
+                            ab.setNeutralButton("🗑 బుట్ట తెరువు", new android.content.DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(android.content.DialogInterface d, int w) {
+                                    showTrash();
+                                }
+                            });
+                        }
+                        ab.show();
                         showResults();
                     }
                 });
@@ -1303,9 +1870,12 @@ public class MainActivity extends Activity {
             final Trash.Entry e = list.get(pos);
             LinearLayout r = row();
             r.setBackgroundColor(Color.WHITE);
-            r.setPadding(dp(10), dp(8), dp(10), dp(8));
+            r.setPadding(dp(8), dp(6), dp(8), dp(6));
             final CheckBox cb = new CheckBox(MainActivity.this);
             cb.setChecked(e.sel);
+            cb.setFocusable(false);
+            cb.setScaleX(1.25f);
+            cb.setScaleY(1.25f);
             cb.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -1315,18 +1885,29 @@ public class MainActivity extends Activity {
             String name = new File(e.orig).getName();
             long daysLeft = 7 - (System.currentTimeMillis() - e.when) / DAY;
             if (daysLeft < 0) daysLeft = 0;
+            final File stored = new File(Trash.dir(), e.stored);
+            View th = thumbBox(stored, false);
             LinearLayout t = col();
-            t.addView(tv(name, 14, true, C_DARK));
-            t.addView(tv(Util.size(e.size) + " • " + daysLeft + " రోజులు మిగిలాయి\n" + e.orig, 11, false, C_GREY));
+            t.setPadding(dp(10), 0, dp(6), 0);
+            TextView nm = tv(name, 14, true, C_DARK);
+            nm.setMaxLines(2);
+            t.addView(nm);
+            t.addView(tv(Util.size(e.size) + " • " + daysLeft + " రోజులు మిగిలాయి", 12, false, C_GREY));
+            TextView pth = tv("📂 " + e.orig, 11, false, C_LIGHT);
+            pth.setMaxLines(2);
+            t.addView(pth);
             r.addView(cb);
+            r.addView(th, new LinearLayout.LayoutParams(dp(64), dp(64)));
             r.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
-            r.setOnClickListener(new View.OnClickListener() {
+            View.OnClickListener open = new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    cb.setChecked(!cb.isChecked());
-                    e.sel = cb.isChecked();
+                    openStored(stored, e.orig);
                 }
-            });
+            };
+            th.setOnClickListener(open);
+            t.setOnClickListener(open);
+            r.addView(sbtn("👁 చూడు", C_DARK, open));
             return r;
         }
     }
@@ -1348,25 +1929,38 @@ public class MainActivity extends Activity {
         for (Trash.Entry e : list) total += e.size;
         ListView lv = new ListView(this);
         lv.setBackgroundColor(C_BG);
+        LinearLayout hd = col();
+        LinearLayout hc = card();
+        hc.addView(storageBlock(false));
+        hd.addView(hc);
         TextView hdr = tv(list.isEmpty() ? "చెత్త బుట్ట ఖాళీగా ఉంది."
-                : "మొత్తం " + list.size() + " ఫైళ్లు • " + Util.size(total)
-                + "\n7 రోజులు దాటినవి దానంతట అవే పూర్తిగా తొలగిపోతాయి.", 13, false, C_GREY);
-        hdr.setPadding(dp(14), dp(10), dp(14), dp(10));
-        lv.addHeaderView(hdr, null, false);
+                : "బుట్టలో మొత్తం " + list.size() + " ఫైళ్లు • " + Util.size(total)
+                + "\n⚠ ఇవి ఫోన్ మెమరీలో ఇంకా స్థలం తీసుకుంటున్నాయి. 'శాశ్వతంగా తొలగించు' నొక్కితే మెమరీ ఖాళీ అవుతుంది. "
+                + "7 రోజులు దాటినవి దానంతట అవే తొలగిపోతాయి.", 13, false, C_GREY);
+        hdr.setPadding(dp(14), dp(6), dp(14), dp(10));
+        hd.addView(hdr);
+        lv.addHeaderView(hd, null, false);
         lv.setAdapter(new TrashAdapter(list));
         LinearLayout bottom = bottomBar();
-        bottom.addView(btn("↩ తిరిగి తెచ్చుకో", C_GREEN, new View.OnClickListener() {
+        bottom.addView(sbtn("↩ తిరిగి", C_GREEN, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 trashAct(list, true);
             }
-        }), lp(0, WRAP, 1f, 4));
-        bottom.addView(btn("శాశ్వతంగా తొలగించు", C_RED, new View.OnClickListener() {
+        }), lp(0, WRAP, 1f, 3));
+        bottom.addView(sbtn("తొలగించు", C_RED, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 trashAct(list, false);
             }
-        }), lp(0, WRAP, 1f, 4));
+        }), lp(0, WRAP, 1f, 3));
+        bottom.addView(sbtn("🔥 అన్నీ ఖాళీ", C_DARK, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                for (Trash.Entry e : list) e.sel = true;
+                trashAct(list, false);
+            }
+        }), lp(0, WRAP, 1f, 3));
         setScreen(S_TRASH, "చెత్త బుట్ట", lv, bottom);
     }
 
@@ -1389,7 +1983,9 @@ public class MainActivity extends Activity {
                         ui.post(new Runnable() {
                             @Override
                             public void run() {
-                                toast(n + (restore ? " ఫైళ్లు తిరిగి వచ్చాయి" : " ఫైళ్లు తొలగించాం"));
+                                long[] st = Util.storage();
+                                toast(n + (restore ? " ఫైళ్లు తిరిగి వచ్చాయి" : " ఫైళ్లు తొలగించాం")
+                                        + " • మెమరీ ఖాళీ " + (st[1] * 100 / Math.max(1, st[0])) + "%");
                                 showTrash();
                             }
                         });
@@ -1440,6 +2036,26 @@ public class MainActivity extends Activity {
         k1.addView(r);
         c.addView(k1);
 
+        LinearLayout k1b = card();
+        k1b.addView(tv("పెద్ద ఫైళ్ల పరిమితి", 15, true, C_DARK));
+        k1b.addView(tv("ఇంతకన్నా పెద్ద ఫైళ్లను (వీడియోలు మొదలైనవి) 'పెద్ద ఫైళ్లు' జాబితాలో చూపిస్తాం.", 12, false, C_GREY));
+        LinearLayout rb = row();
+        final int curMb = Util.prefs(this).getInt("large_mb", 100);
+        int[] mbs = {50, 100, 200};
+        for (int i = 0; i < mbs.length; i++) {
+            final int mb = mbs[i];
+            rb.addView(btn(mb + " MB", curMb == mb ? C_GREEN : C_LIGHT, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Util.prefs(MainActivity.this).edit().putInt("large_mb", mb).apply();
+                    cats = null;
+                    showSettings();
+                }
+            }), lp(0, WRAP, 1f, 3));
+        }
+        k1b.addView(rb);
+        c.addView(k1b);
+
         LinearLayout k2 = card();
         final CheckBox sent = new CheckBox(this);
         sent.setText("వాట్సాప్ 'Sent' (నేను పంపినవి) ఫోల్డర్లు కూడా చేర్చు");
@@ -1481,6 +2097,27 @@ public class MainActivity extends Activity {
         k3.addView(tv("ఇది గుర్తు మాత్రమే చేస్తుంది. మీ 'సరే' లేకుండా ఏదీ తీసేయదు.", 12, false, C_GREY));
         c.addView(k3);
 
+        LinearLayout k3b = card();
+        final CheckBox low = new CheckBox(this);
+        low.setText("మెమరీ 15% కంటే తక్కువ అయితే హెచ్చరిక ఇవ్వు");
+        low.setTextSize(14);
+        low.setChecked(Util.prefs(this).getBoolean("low_alert", true));
+        low.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean on = low.isChecked();
+                Util.prefs(MainActivity.this).edit().putBoolean("low_alert", on).apply();
+                try {
+                    WeeklyJob.scheduleLow(MainActivity.this, on);
+                } catch (Exception e) {
+                    toast("హెచ్చరిక పెట్టలేకపోయాను");
+                }
+            }
+        });
+        k3b.addView(low);
+        k3b.addView(tv("ఫోన్‌లో ఖాళీ 15% కంటే తగ్గితే నోటిఫికేషన్ వస్తుంది (రోజుకు ఒకసారి).", 12, false, C_GREY));
+        c.addView(k3b);
+
         LinearLayout k4 = card();
         k4.addView(tv("అనుమతులు", 15, true, C_DARK));
         k4.addView(btn("అన్ని ఫైళ్ల యాక్సెస్ " + (Util.hasAllFiles(this) ? "✔" : "(ఇవ్వాలి)"), C_GREEN,
@@ -1508,7 +2145,13 @@ public class MainActivity extends Activity {
         k5.addView(tv("గోప్యత", 15, true, C_DARK));
         k5.addView(tv("ఈ యాప్‌కు ఇంటర్నెట్ అనుమతి లేదు. మీ ఫైళ్లు, యాప్ వివరాలు ఫోన్ దాటి ఎక్కడికీ వెళ్లవు. "
                 + "'మొబైల్ డేటా రక్షణ' లో ఏ ట్రాఫిక్‌నూ చదవం, ఎక్కడికీ పంపం — ఆ యాప్‌లకు నెట్ ఆపడం మాత్రమే చేస్తుంది.\n\n"
-                + "ఫోన్ డాక్టర్ — వెర్షన్ 1.0", 12, false, C_GREY));
+                + "ఫోన్ డాక్టర్ — వెర్షన్ " + Branding.VERSION + "\n" + Branding.FOOTER, 12, false, C_GREY));
+        k5.addView(btn("ℹ మా గురించి", C_GREEN, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showAbout();
+            }
+        }), lp(MATCH, WRAP, 0, 4));
         c.addView(k5);
 
         setScreen(S_SET, "సెట్టింగ్స్", sv(c), null);
